@@ -109,7 +109,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     var canvasWidth by mutableIntStateOf(1280)
     var canvasHeight by mutableIntStateOf(720)
     var fps by mutableIntStateOf(12)
-    var fps by mutableIntStateOf(12)
         private set
     var loopPlayback by mutableStateOf(true)
     var isPlaying by mutableStateOf(false)
