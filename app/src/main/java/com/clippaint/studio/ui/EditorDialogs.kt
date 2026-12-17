@@ -351,6 +351,13 @@ fun OverflowMenuBottomSheet(
     }
 }
 
+private data class ToolTile(
+    val icon: ImageVector,
+    val label: String,
+    val active: Boolean,
+    val action: () -> Unit,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MoreToolsBottomSheet(
@@ -359,13 +366,13 @@ fun MoreToolsBottomSheet(
     onPickImage: () -> Unit
 ) {
     val palette = LocalStudioPalette.current
-    val tiles = listOf(
-        Triple(Icons.Outlined.CropSquare, "Shapes", false) {
+val tiles = listOf(
+        ToolTile(Icons.Outlined.CropSquare, "Shapes", false) {
             onDismiss()
             vm.shapeModalInitialType = ShapeType.RECT
             vm.showShapeTextModal = true
         },
-        Triple(Icons.Outlined.Straighten, "Ruler Guide", vm.guide.barVisible) {
+        ToolTile(Icons.Outlined.Straighten, "Ruler Guide", vm.guide.barVisible) {
             onDismiss()
             vm.guide = vm.guide.copy(
                 barVisible = !vm.guide.barVisible,
@@ -374,27 +381,27 @@ fun MoreToolsBottomSheet(
             )
             vm.bumpCanvas()
         },
-        Triple(Icons.Outlined.SelectAll, "Select Box", vm.activeTool == ToolType.RECT_SELECT) {
+        ToolTile(Icons.Outlined.SelectAll, "Select Box", vm.activeTool == ToolType.RECT_SELECT) {
             onDismiss(); vm.selectTool(ToolType.RECT_SELECT); vm.showToast("Drag on canvas to select box")
         },
-        Triple(Icons.Outlined.Colorize, "Eyedropper", vm.activeTool == ToolType.EYEDROPPER) {
+        ToolTile(Icons.Outlined.Colorize, "Eyedropper", vm.activeTool == ToolType.EYEDROPPER) {
             onDismiss(); vm.selectTool(ToolType.EYEDROPPER)
         },
-        Triple(Icons.Outlined.Flip, "Sym: ${vm.aids.symmetry.label}", vm.aids.symmetry != com.clippaint.studio.models.SymmetryMode.OFF) {
+        ToolTile(Icons.Outlined.Flip, "Sym: ${vm.aids.symmetry.label}", vm.aids.symmetry != com.clippaint.studio.models.SymmetryMode.OFF) {
             vm.aids = vm.aids.copy(symmetry = vm.aids.symmetry.next())
             vm.bumpCanvas()
         },
-        Triple(Icons.Outlined.Straighten, "Snap: ${vm.aids.snap.label}", vm.aids.snap != com.clippaint.studio.models.SnapMode.OFF) {
+        ToolTile(Icons.Outlined.Straighten, "Snap: ${vm.aids.snap.label}", vm.aids.snap != com.clippaint.studio.models.SnapMode.OFF) {
             vm.aids = vm.aids.copy(snap = vm.aids.snap.next())
             vm.bumpCanvas()
         },
-        Triple(Icons.Outlined.PanTool, "Pan Canvas", vm.activeTool == ToolType.PAN) {
+        ToolTile(Icons.Outlined.PanTool, "Pan Canvas", vm.activeTool == ToolType.PAN) {
             onDismiss(); vm.selectTool(ToolType.PAN)
         },
-        Triple(Icons.Outlined.Image, "Image", false) {
+        ToolTile(Icons.Outlined.Image, "Image", false) {
             onDismiss(); onPickImage()
         },
-        Triple(Icons.Outlined.Brush, "Brushes", false) {
+        ToolTile(Icons.Outlined.Brush, "Brushes", false) {
             onDismiss(); vm.showBrushPicker = true
         }
     )
