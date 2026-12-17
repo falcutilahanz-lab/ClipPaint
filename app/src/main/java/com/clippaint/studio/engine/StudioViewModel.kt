@@ -974,6 +974,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         bumpUi()
     }
 
+@JvmName("updateFps")
     fun setFps(newFps: Int) {
         fps = newFps.coerceIn(1, 60)
         if (isPlaying) {
@@ -982,7 +983,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         bumpUi()
     }
-
     fun saveSingleFramePng() {
         val idx = activeFrameIndex
         val list = frames.toList()
