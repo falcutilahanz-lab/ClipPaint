@@ -9,6 +9,8 @@ const val STUDIO_PAD = 180
 const val MAX_UNDO_STEPS = 25
 const val MAX_AUTO_FRAMES = 120
 const val AUDIO_BEAT_PX = 68f
+const val AUDIO_AREA_BEAT_DP = 64f // dp per beat in the audio area (matches a hold-1 frame card + spacing)
+const val AUDIO_MAX_LANES = 4
 
 fun newUid(): String = UUID.randomUUID().toString().replace("-", "").take(8)
 
@@ -182,7 +184,7 @@ data class PaperConfig(
 data class WobbleConfig(
     val enabled: Boolean = false,
     val intensity: Int = 4,
-    val speed: Int = 6,
+    val speed: Int = 8,
     val seed: Int = 1
 )
 
@@ -270,7 +272,8 @@ class AudioTrackData(
     val durationSec: Float,
     val sampleRate: Int = 44100,
     val pcmSamples: ShortArray,
-    val waveformPeaks: FloatArray
+    val waveformPeaks: FloatArray,
+    var lane: Int = 0
 )
 
 sealed class SelectionState {

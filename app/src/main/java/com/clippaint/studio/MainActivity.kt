@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        vm.restoreLastProjectIfAny()
 
         setContent {
             ClipPaintTheme(isLightTheme = vm.isLightTheme) {

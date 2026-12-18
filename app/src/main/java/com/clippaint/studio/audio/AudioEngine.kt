@@ -30,6 +30,7 @@ import kotlin.math.roundToInt
 class AudioEngine {
     companion object {
         const val SAMPLE_RATE = 44100
+        const val MAX_IMPORT_SECONDS = 300 // cap imported audio at 5 min to avoid OutOfMemory
     }
 
     private var audioRecord: AudioRecord? = null
@@ -214,7 +215,10 @@ class AudioEngine {
             codec.configure(format, null, null, 0)
             codec.start()
 
-            val outMono = ByteArrayOutputStream()
+            // Grow a ShortArray directly (no ByteArrayOutputStream + toByteArray copies) and cap length
+            val maxSamples = sampleRate * MAX_IMPORT_SECONDS
+            var mono = ShortArray(sampleRate * 10)
+            var monoLen = 0
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
@@ -245,15 +249,20 @@ class AudioEngine {
                         val sb = ByteBuffer.wrap(chunk).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                         val count = sb.remaining()
                         val frames = count / max(1, channels)
-                        val monoBuf = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+                        if (monoLen + frames > mono.size) {
+                            mono = mono.copyOf(max(mono.size * 2, monoLen + frames))
+                        }
                         for (fIdx in 0 until frames) {
                             var sum = 0
                             for (ch in 0 until channels) {
                                 sum += sb.get(fIdx * channels + ch).toInt()
                             }
-                            monoBuf.putShort((sum / max(1, channels)).coerceIn(-32768, 32767).toShort())
+                            mono[monoLen++] = (sum / max(1, channels)).coerceIn(-32768, 32767).toShort()
                         }
-                        outMono.write(monoBuf.array())
+                        if (monoLen >= maxSamples) {
+                            monoLen = maxSamples
+                            outputDone = true
+                        }
                     }
                     codec.releaseOutputBuffer(outIdx, false)
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -264,15 +273,16 @@ class AudioEngine {
             codec.stop()
             codec.release()
 
-            val monoBytes = outMono.toByteArray()
-            val samples = ShortArray(monoBytes.size / 2)
-            ByteBuffer.wrap(monoBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
+            val samples = mono.copyOf(monoLen)
+            mono = ShortArray(0)
             if (sampleRate != SAMPLE_RATE && samples.isNotEmpty()) {
                 resample(samples, sampleRate, SAMPLE_RATE) to SAMPLE_RATE
             } else {
                 samples to sampleRate
             }
         } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
             null
         } finally {
             try { extractor.release() } catch (_: Exception) {}

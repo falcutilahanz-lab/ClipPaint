@@ -10,7 +10,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -86,6 +88,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -106,9 +109,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
 import com.clippaint.studio.engine.StudioViewModel
 import com.clippaint.studio.models.AUDIO_BEAT_PX
+import com.clippaint.studio.models.AUDIO_MAX_LANES
+import com.clippaint.studio.models.AUDIO_AREA_BEAT_DP
 import com.clippaint.studio.models.AudioTrackData
 import com.clippaint.studio.models.BlendModeType
 import com.clippaint.studio.models.GuideType
@@ -1319,19 +1326,8 @@ private fun TimelineDock(
                     }
                 }
 
-                // Stacked Multi-Track Audio Lanes
-                if (vm.audioTracks.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        vm.audioTracks.forEachIndexed { idx, track ->
-                            AudioTrackLaneRow(
-                                vm = vm,
-                                track = track,
-                                index = idx,
-                                onRename = { onRenameAudio(track) }
-                            )
-                        }
-                    }
-                }
+                // Designated audio area: always visible, shares horizontal scroll with the frames
+                AudioArea(vm = vm, scrollState = frameScroll, onRename = onRenameAudio)
             }
 
             // FPS chip (wide screens) + Play/Pause
@@ -1420,112 +1416,196 @@ private fun TimelineDock(
 }
 
 @Composable
-private fun AudioTrackLaneRow(
+private fun AudioArea(
     vm: StudioViewModel,
-    track: AudioTrackData,
-    index: Int,
-    onRename: () -> Unit
+    scrollState: ScrollState,
+    onRename: (AudioTrackData) -> Unit
 ) {
     val palette = LocalStudioPalette.current
-    val effDur = max(0.05f, track.trimEndSec - track.trimStartSec)
-    val clipWidthDp = max(44f, effDur * max(1, vm.fps) * 42f).dp
-    val offsetPx = (track.startBeat * AUDIO_BEAT_PX * 0.6f).roundToInt()
+    val laneHeight = 24.dp
+    val fps = max(1, vm.fps)
+    val maxLane = vm.audioTracks.maxOfOrNull { it.lane } ?: -1
+    val laneCount = (maxLane + 2).coerceIn(2, AUDIO_MAX_LANES)
 
-    Row(
+    // width covers every frame and every clip end, plus slack so clips can be dragged further right
+    var endBeat = vm.frames.sumOf { it.hold }.toFloat()
+    vm.audioTracks.forEach { t ->
+        endBeat = max(endBeat, t.startBeat + max(0.05f, t.trimEndSec - t.trimStartSec) * fps)
+    }
+    val areaWidth = ((endBeat + 6f) * AUDIO_AREA_BEAT_DP).dp
+    val selected = vm.audioTracks.firstOrNull { it.id == vm.selectedAudioTrackId }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(30.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(palette.bgApp)
-            .border(1.dp, palette.border, RoundedCornerShape(6.dp)),
-        verticalAlignment = Alignment.CenterVertically
+            .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        // Track header controls
+        // Header: label + selected clip controls + Add button
         Row(
-            modifier = Modifier
-                .width(156.dp)
-                .fillMaxHeight()
-                .background(palette.bgElevated)
-                .border(1.dp, Color(track.color))
-                .padding(horizontal = 4.dp),
+            modifier = Modifier.fillMaxWidth().height(26.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                track.name,
-                color = palette.textMain,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).clickable(onClick = onRename)
-            )
-            Slider(
-                value = track.volume,
-                onValueChange = { vm.updateAudioTrackVolume(track, it) },
-                valueRange = 0f..1f,
-                modifier = Modifier.width(38.dp)
-            )
-            Icon(
-                Icons.Outlined.ContentCut,
-                contentDescription = "Trim",
-                tint = palette.textMuted,
-                modifier = Modifier.size(14.dp).clickable { vm.editingLaneTrimTrack = track }
-            )
-            Icon(
-                if (track.muted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
-                contentDescription = "Mute",
-                tint = if (track.muted) palette.danger else palette.textMuted,
-                modifier = Modifier.size(14.dp).clickable { vm.toggleMuteAudioTrack(track) }
-            )
-            Icon(
-                Icons.Outlined.ArrowUpward,
-                contentDescription = "Move Up",
-                tint = if (index > 0) palette.textMuted else palette.border,
-                modifier = Modifier.size(13.dp).clickable(enabled = index > 0) { vm.moveAudioTrackUp(index) }
-            )
-            Icon(
-                Icons.Outlined.Close,
-                contentDescription = "Delete",
-                tint = palette.danger,
-                modifier = Modifier.size(13.dp).clickable { vm.deleteAudioTrack(index) }
-            )
-        }
-
-        // Draggable clip waveform timeline (quarter-frame snap)
-        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset(offsetPx, 0) }
-                    .width(clipWidthDp)
-                    .fillMaxHeight()
-                    .padding(vertical = 2.dp)
-                    .alpha(if (track.muted) 0.4f else 1f)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(Color(track.color).copy(alpha = 0.85f))
-                    .pointerInput(track.id) {
-                        detectHorizontalDragGestures { change, dragAmount ->
-                            change.consume()
-                            val deltaBeat = dragAmount / (AUDIO_BEAT_PX * 0.6f)
-                            vm.updateAudioTrackStartBeat(track, track.startBeat + deltaBeat)
-                        }
-                    }
-            ) {
-                WaveformBarsCanvas(
-                    levels = track.waveformPeaks,
-                    barColor = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 2.dp)
-                )
+            Icon(Icons.Outlined.MusicNote, contentDescription = null, tint = palette.accent, modifier = Modifier.size(13.dp))
+            if (selected == null) {
                 Text(
-                    "${track.name} (${"%.1f".format(track.startBeat / max(1, vm.fps))}s)",
-                    color = Color.White,
-                    fontSize = 8.sp,
-                    fontWeight = FontWeight.Bold,
+                    if (vm.audioTracks.isEmpty()) "AUDIO  •  add music or sound, then drag it here"
+                    else "AUDIO  •  drag clips to move, drop on another lane to overlay",
+                    color = palette.textMuted,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
-                    modifier = Modifier.align(Alignment.TopStart).padding(start = 4.dp)
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Text(
+                    selected.name,
+                    color = palette.textMain,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).clickable { onRename(selected) }
+                )
+                Slider(
+                    value = selected.volume,
+                    onValueChange = { vm.updateAudioTrackVolume(selected, it) },
+                    valueRange = 0f..1f,
+                    modifier = Modifier.width(72.dp)
+                )
+                Icon(
+                    Icons.Outlined.ContentCut,
+                    contentDescription = "Trim",
+                    tint = palette.textMuted,
+                    modifier = Modifier.size(16.dp).clickable { vm.editingLaneTrimTrack = selected }
+                )
+                Icon(
+                    if (selected.muted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                    contentDescription = "Mute",
+                    tint = if (selected.muted) palette.danger else palette.textMuted,
+                    modifier = Modifier.size(16.dp).clickable { vm.toggleMuteAudioTrack(selected) }
+                )
+                Icon(
+                    Icons.Outlined.Close,
+                    contentDescription = "Delete",
+                    tint = palette.danger,
+                    modifier = Modifier.size(16.dp).clickable {
+                        val i = vm.audioTracks.indexOf(selected)
+                        if (i >= 0) vm.deleteAudioTrack(i)
+                    }
                 )
             }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(palette.accentSoft)
+                    .clickable { vm.showAudioMenuSheet = true }
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(Icons.Outlined.Add, contentDescription = "Add sound", tint = palette.accent, modifier = Modifier.size(12.dp))
+                Text("Add", color = palette.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
         }
+
+        // Lanes: clips can be dragged left/right (time) and up/down (lane). Same lane = overlay.
+        Box(modifier = Modifier.fillMaxWidth().horizontalScroll(scrollState)) {
+            Box(modifier = Modifier.width(areaWidth).height(laneHeight * laneCount)) {
+                Column {
+                    repeat(laneCount) { i ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(laneHeight)
+                                .padding(vertical = 1.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (i % 2 == 0) palette.bgElevated.copy(alpha = 0.55f) else palette.bgElevated.copy(alpha = 0.25f))
+                                .clickable { vm.selectAudioTrack(null) }
+                        )
+                    }
+                }
+                vm.audioTracks.forEach { track ->
+                    key(track.id) {
+                        AudioClipChip(
+                            vm = vm,
+                            track = track,
+                            laneHeight = laneHeight,
+                            selected = track.id == vm.selectedAudioTrackId
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioClipChip(
+    vm: StudioViewModel,
+    track: AudioTrackData,
+    laneHeight: Dp,
+    selected: Boolean
+) {
+    val fps = max(1, vm.fps)
+    val effDur = max(0.05f, track.trimEndSec - track.trimStartSec)
+    val widthDp = max(30f, effDur * fps * AUDIO_AREA_BEAT_DP).dp
+    val shape = RoundedCornerShape(5.dp)
+
+    Box(
+        modifier = Modifier
+            .offset(x = (track.startBeat * AUDIO_AREA_BEAT_DP).dp, y = laneHeight * track.lane)
+            .zIndex(if (selected) 2f else 1f)
+            .width(widthDp)
+            .height(laneHeight - 2.dp)
+            .padding(vertical = 1.dp)
+            .alpha(if (track.muted) 0.4f else 0.88f)
+            .clip(shape)
+            .background(Color(track.color))
+            .border(if (selected) 2.dp else 1.dp, if (selected) Color.White else Color.White.copy(alpha = 0.35f), shape)
+            .pointerInput(track.id) {
+                var startBeat = 0f
+                var startLane = 0
+                var dx = 0f
+                var dy = 0f
+                detectDragGestures(
+                    onDragStart = {
+                        startBeat = track.startBeat
+                        startLane = track.lane
+                        dx = 0f
+                        dy = 0f
+                        vm.selectedAudioTrackId = track.id
+                    }
+                ) { change, drag ->
+                    change.consume()
+                    dx += drag.x
+                    dy += drag.y
+                    val beat = startBeat + dx / (density * AUDIO_AREA_BEAT_DP)
+                    val lane = startLane + (dy / laneHeight.toPx()).roundToInt()
+                    vm.moveAudioClip(track, beat, lane)
+                }
+            }
+            .clickable { vm.selectAudioTrack(track) }
+    ) {
+        WaveformBarsCanvas(
+            levels = track.waveformPeaks,
+            barColor = Color.White.copy(alpha = 0.85f),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 2.dp)
+        )
+        Text(
+            track.name,
+            color = Color.White,
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.align(Alignment.TopStart).padding(start = 4.dp, end = 4.dp)
+        )
     }
 }
 

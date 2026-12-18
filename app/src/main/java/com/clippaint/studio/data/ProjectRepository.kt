@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.util.Base64
 import com.clippaint.studio.audio.AudioEngine
+import com.clippaint.studio.models.AUDIO_MAX_LANES
 import com.clippaint.studio.models.AUDIO_TRACK_COLORS
 import com.clippaint.studio.models.AudioTrackData
 import com.clippaint.studio.models.BlendModeType
@@ -182,6 +183,7 @@ class ProjectRepository(private val context: Context, private val audioEngine: A
                 put("startBeat", t.startBeat.toDouble())
                 put("volume", t.volume.toDouble())
                 put("muted", t.muted)
+                put("lane", t.lane)
                 put("trimStart", t.trimStartSec.toDouble())
                 put("trimEnd", t.trimEndSec.toDouble())
                 put("wavDataUrl", audioEngine.pcmToWavDataUrl(t.pcmSamples, t.sampleRate))
@@ -321,6 +323,7 @@ class ProjectRepository(private val context: Context, private val audioEngine: A
                 )
                 track.volume = o.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1f)
                 track.muted = o.optBoolean("muted", false)
+                track.lane = o.optInt("lane", 0).coerceIn(0, AUDIO_MAX_LANES - 1)
                 audioTracks.add(track)
             }
         }

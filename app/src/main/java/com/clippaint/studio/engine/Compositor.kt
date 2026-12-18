@@ -383,33 +383,52 @@ class Compositor {
             target.drawBitmap(source, 0f, 0f, paint)
             return
         }
-        val cols = 20
-        val rows = 14
+        val cols = 64
+        val rows = 36
         val verts = FloatArray((cols + 1) * (rows + 1) * 2)
         val w = source.width.toFloat()
         val h = source.height.toFloat()
-        val amp = wobble.intensity.toFloat() * 0.9f
-        val seed = (seedOverride ?: wobble.seed).toFloat()
+        val amp = wobble.intensity * 0.25f // 0.25 - 4 px: small hand-drawn shake
+        val seed = seedOverride ?: wobble.seed
+
+        // Smooth value-noise on a coarse grid, re-rolled every tick by the seed.
+        // Deterministic per seed so live preview, GIF and MP4 match.
+        val gx = 16
+        val gy = 9
+        fun hash(ix: Int, iy: Int, ch: Int): Float {
+            var n = ix * 374761393 + iy * 668265263 + seed * 1274126177.toInt() + ch * 144665
+            n = (n xor (n ushr 13)) * 1274126177
+            n = n xor (n ushr 16)
+            return ((n and 0xFFFF) / 65535f) * 2f - 1f
+        }
+        fun noise(fx: Float, fy: Float, ch: Int): Float {
+            val x = fx * gx
+            val y = fy * gy
+            val x0 = x.toInt()
+            val y0 = y.toInt()
+            val tx = x - x0
+            val ty = y - y0
+            val sx = tx * tx * (3f - 2f * tx)
+            val sy = ty * ty * (3f - 2f * ty)
+            val a = hash(x0, y0, ch)
+            val b = hash(x0 + 1, y0, ch)
+            val c = hash(x0, y0 + 1, ch)
+            val d = hash(x0 + 1, y0 + 1, ch)
+            val top = a + (b - a) * sx
+            val bottom = c + (d - c) * sx
+            return top + (bottom - top) * sy
+        }
 
         var idx = 0
         for (y in 0..rows) {
             val fy = y.toFloat() / rows
-            val py = fy * h
             for (x in 0..cols) {
                 val fx = x.toFloat() / cols
-                val px = fx * w
-                val isBorder = x == 0 || x == cols || y == 0 || y == rows
-                if (isBorder) {
-                    verts[idx++] = px
-                    verts[idx++] = py
-                } else {
-                    val phase = (fx * 7.3f + fy * 5.1f + seed * 1.73f) * PI.toFloat()
-                    val phase2 = (fx * 4.7f - fy * 8.9f + seed * 2.41f) * PI.toFloat()
-                    val dx = sin(phase) * amp + sin(phase2 * 0.6f) * (amp * 0.45f)
-                    val dy = sin(phase2) * amp + sin(phase * 0.7f) * (amp * 0.45f)
-                    verts[idx++] = px + dx
-                    verts[idx++] = py + dy
-                }
+                // fade displacement to 0 near the edges so borders don't stretch
+                val edge = minOf(minOf(fx, 1f - fx), minOf(fy, 1f - fy))
+                val k = (edge / 0.03f).coerceIn(0f, 1f)
+                verts[idx++] = fx * w + noise(fx, fy, 0) * amp * k
+                verts[idx++] = fy * h + noise(fx, fy, 1) * amp * k
             }
         }
         target.drawBitmapMesh(source, cols, rows, verts, 0, null, 0, paint)

@@ -53,6 +53,7 @@ import com.clippaint.studio.models.ShapeType
 import com.clippaint.studio.models.SpriteLayout
 import com.clippaint.studio.models.ToolType
 import com.clippaint.studio.models.TransformState
+import com.clippaint.studio.models.AUDIO_MAX_LANES
 import com.clippaint.studio.models.WobbleConfig
 import com.clippaint.studio.models.newUid
 import kotlinx.coroutines.Dispatchers
@@ -166,6 +167,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     var showShapeTextModal by mutableStateOf(false)
     var shapeModalInitialType by mutableStateOf(ShapeType.RECT)
     var showAudioMenuSheet by mutableStateOf(false)
+    var selectedAudioTrackId by mutableStateOf<String?>(null)
     var showAudioRecorderScreen by mutableStateOf(false)
     var showAudioTrimScreen by mutableStateOf(false)
     var pendingAudioDraft by mutableStateOf<PendingAudioDraft?>(null)
@@ -285,8 +287,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         fps = 12
         ranges.clear()
         audioTracks.clear()
+        selectedAudioTrackId = null
         paper = PaperConfig(color = Color.WHITE, texture = PaperTexture.NONE)
-        wobble = WobbleConfig(enabled = false, intensity = 4, speed = 6)
+        wobble = WobbleConfig(enabled = false, intensity = 4, speed = 8)
         stopWobbleLoop()
         pinnedRef = RefConfig(enabled = false, count = 2, opacity = 0.28f)
         selection = null
@@ -301,6 +304,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (saveToLibrary) {
             currentProjectId = newUid()
             isHomeOpen = false
+            rememberOpenProject(currentProjectId)
             saveCurrentProject(notify = false)
         }
         requestFitToViewport()
@@ -343,6 +347,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         repository.saveFolders(folders)
     }
 
+    // ---- Remember which project is open so the app returns to it after the system kills the process
+    // (e.g. while the file picker for music/sound is open) instead of dropping back to the Homepage.
+    private var restoreTried = false
+
+    private fun rememberOpenProject(id: String?) {
+        prefs.edit().apply {
+            if (id == null) remove("last_open_project") else putString("last_open_project", id)
+        }.apply()
+    }
+
+    fun restoreLastProjectIfAny() {
+        if (restoreTried) return
+        restoreTried = true
+        if (!isHomeOpen) return
+        val lastId = prefs.getString("last_open_project", null) ?: return
+        val summary = projectSummaries.firstOrNull { it.id == lastId } ?: return
+        openProject(summary)
+    }
+
     fun openProject(summary: ProjectSummary) {
         stopPlayback()
         viewModelScope.launch {
@@ -355,6 +378,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             applyLoadedPayload(loaded)
             isHomeOpen = false
+            rememberOpenProject(loaded.id)
             requestFitToViewport()
         }
     }
@@ -371,6 +395,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         wobble = loaded.wobble
         aids = aids.copy(gridDivs = loaded.gridDivs)
         audioTracks.clear()
+        selectedAudioTrackId = null
         audioTracks.addAll(loaded.audioTracks)
         frames.clear()
         frames.addAll(loaded.frames)
@@ -424,6 +449,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             val savedSummary = withContext(Dispatchers.IO) {
+              try {
                 val thumb = if (frameList.isNotEmpty()) {
                     compositor.createFrameThumbnail(frameList, 0, w, h, currentPaper, 360)
                 } else null
@@ -445,6 +471,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val res = repository.saveProjectLocal(base, thumb, json)
                 thumb?.recycle()
                 res
+              } catch (e: Exception) {
+                null
+              } catch (e: OutOfMemoryError) {
+                null
+              }
+            }
+            if (savedSummary == null) {
+                if (notify) showToast("Could not save project (not enough memory)")
+                return@launch
             }
             val existingIdx = projectSummaries.indexOfFirst { it.id == pid }
             if (existingIdx >= 0) projectSummaries[existingIdx] = savedSummary
@@ -465,6 +500,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         layersDrawerOpen = false
         frameMenuOpen = false
         isHomeOpen = true
+        rememberOpenProject(null)
     }
 
     // ==================== UNDO / REDO ====================
@@ -652,7 +688,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         wobbleJob = viewModelScope.launch {
             while (isActive && wobble.enabled) {
                 delay(intervalMs)
-                wobble = wobble.copy(seed = (wobble.seed % 99) + 1)
+                wobble = wobble.copy(seed = ((wobble.seed * 1103515245 + 12345) and 0x7FFFFFFF) % 9973 + 1)
                 bumpCanvas()
             }
         }
@@ -1552,7 +1588,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             trimStartSec = trimStart,
             trimEndSec = trimEnd
         )
+        track.lane = pickFreeAudioLane(track.startBeat, (trimEnd - trimStart).coerceAtLeast(0.05f) * fps)
         audioTracks.add(track)
+        selectedAudioTrackId = track.id
         pendingAudioDraft = null
         showAudioTrimScreen = false
         audioEngine.stopPreview()
@@ -1592,6 +1630,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteAudioTrack(index: Int) {
         if (index !in audioTracks.indices) return
+        if (audioTracks[index].id == selectedAudioTrackId) selectedAudioTrackId = null
         audioTracks.removeAt(index)
         bumpUi()
     }
@@ -1616,6 +1655,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateAudioTrackStartBeat(track: AudioTrackData, beat: Float) {
         track.startBeat = max(0f, (beat * 4f).toInt() / 4f)
+        bumpUi()
+    }
+
+    /** First lane where a clip starting at [startBeat] with [lengthBeats] would not overlap another clip. */
+    private fun pickFreeAudioLane(startBeat: Float, lengthBeats: Float): Int {
+        for (lane in 0 until AUDIO_MAX_LANES) {
+            val busy = audioTracks.any { t ->
+                t.lane == lane && run {
+                    val tLen = (t.trimEndSec - t.trimStartSec).coerceAtLeast(0.05f) * fps
+                    startBeat < t.startBeat + tLen && t.startBeat < startBeat + lengthBeats
+                }
+            }
+            if (!busy) return lane
+        }
+        return 0
+    }
+
+    fun selectAudioTrack(track: AudioTrackData?) {
+        selectedAudioTrackId = track?.id
+        bumpUi()
+    }
+
+    /** Drag a clip in the audio area: [beat] is the new (float) start, [lane] the lane it was dropped on. */
+    fun moveAudioClip(track: AudioTrackData, beat: Float, lane: Int) {
+        track.startBeat = max(0f, (beat * 4f).toInt() / 4f)
+        track.lane = lane.coerceIn(0, AUDIO_MAX_LANES - 1)
         bumpUi()
     }
 
@@ -1719,6 +1784,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 applyLoadedPayload(payload)
                 showExportModal = false
                 isHomeOpen = false
+                rememberOpenProject(currentProjectId)
                 requestFitToViewport()
                 saveCurrentProject(notify = false)
                 showToast("Project loaded!")
