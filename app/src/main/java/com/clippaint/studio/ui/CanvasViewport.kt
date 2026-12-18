@@ -207,6 +207,8 @@ class ClipPaintCanvasView(
     private var twistAccum = 0f
     private var twisting = false
     private var undoPushedAtStart = false
+    private var lastRawPt: PointF? = null
+    private var strokeTool: ToolType = ToolType.PEN
     private val overlayPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     private var bakedBitmap: Bitmap? = null
@@ -1025,6 +1027,8 @@ class ClipPaintCanvasView(
                 val tilt = event.getAxisValue(MotionEvent.AXIS_TILT)
                 val effectivePressure = if (tilt > 0.1f) (pressure * (1f + tilt * 0.15f)) else pressure
                 val effectiveTool = if (event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER) ToolType.ERASER else vm.activeTool
+                strokeTool = effectiveTool
+                lastRawPt = pt
 
                 if (vm.aids.snap == SnapMode.OFF) {
                     activeOverlayCanvas?.let { oc ->
@@ -1190,6 +1194,7 @@ class ClipPaintCanvasView(
 
                 // Current event point
                 val cp = snapGuide(screenToCanvas(event.x, event.y), false)
+                lastRawPt = cp
                 val sPt = vm.brushEngine.applyStabilizer(cp, vm.brush.stabilizer)
                 val dt = max(1f, (event.eventTime - lastStrokeTimeMs).toFloat())
                 val pres = if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) event.pressure else 0.5f
@@ -1221,6 +1226,41 @@ class ClipPaintCanvasView(
         return true
     }
 
+    /**
+     * The stabilizer averages the last N points, so the drawn line always trails the finger.
+     * On release, feed the final finger position until the smoothed point catches up,
+     * so the stroke ends exactly where the finger lifted instead of stopping short.
+     */
+    private fun flushStabilizerTail() {
+        val stab = vm.brush.stabilizer
+        if (stab <= 0) return
+        val raw = lastRawPt ?: return
+        var prev = lastStrokePt ?: return
+        val layer = vm.activeLayer() ?: return
+        val tool = strokeTool
+        val target = if (tool == ToolType.ERASER) Canvas(layer.bitmap) else (activeOverlayCanvas ?: return)
+        repeat(stab + 1) {
+            val sPt = vm.brushEngine.applyStabilizer(raw, stab)
+            vm.brushEngine.drawDabSegment(
+                canvas = target,
+                p1 = prev,
+                p2 = sPt,
+                pressure = 0.5f,
+                dtMs = 8f,
+                tool = tool,
+                brush = vm.brush,
+                canvasWidth = vm.canvasWidth,
+                canvasHeight = vm.canvasHeight,
+                symmetry = vm.aids.symmetry,
+                alphaLock = if (tool == ToolType.ERASER) layer.alphaLock else false,
+                selection = vm.selection,
+                uniformAlpha = tool != ToolType.ERASER
+            )
+            prev = sPt
+        }
+        lastStrokePt = prev
+    }
+
     private fun finishStroke() {
         isDrawingStroke = false
         if (vm.activeTool == ToolType.RECT_SELECT || vm.activeTool == ToolType.LASSO) {
@@ -1232,6 +1272,7 @@ class ClipPaintCanvasView(
             return
         }
         if (vm.transform != null) return
+        if (vm.aids.snap == SnapMode.OFF) flushStabilizerTail()
 
         val layer = vm.activeLayer()
         if (layer != null) {
