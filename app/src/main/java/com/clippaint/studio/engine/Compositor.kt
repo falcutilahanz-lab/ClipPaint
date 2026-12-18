@@ -383,8 +383,8 @@ class Compositor {
             target.drawBitmap(source, 0f, 0f, paint)
             return
         }
-        val cols = 64
-        val rows = 36
+        val cols = 48
+        val rows = 27
         val verts = FloatArray((cols + 1) * (rows + 1) * 2)
         val w = source.width.toFloat()
         val h = source.height.toFloat()

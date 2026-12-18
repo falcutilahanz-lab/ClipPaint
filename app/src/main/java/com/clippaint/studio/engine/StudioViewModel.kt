@@ -140,6 +140,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     // Render invalidation ticks (dual-layer canvas watches ONLY these)
     var canvasRenderTick by mutableIntStateOf(0)
+    var wobbleTick by mutableIntStateOf(0) // wobble-only redraw: does NOT recomposite layers/onion
     var uiSyncTick by mutableIntStateOf(0)
     var canUndo by mutableStateOf(false)
     var canRedo by mutableStateOf(false)
@@ -689,7 +690,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             while (isActive && wobble.enabled) {
                 delay(intervalMs)
                 wobble = wobble.copy(seed = ((wobble.seed * 1103515245 + 12345) and 0x7FFFFFFF) % 9973 + 1)
-                bumpCanvas()
+                wobbleTick++
             }
         }
     }
@@ -1028,6 +1029,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val file = withContext(Dispatchers.IO) {
                 exportManager.exportSingleFramePng(list, idx, w, h, p, wb)
             }
+            val saved = withContext(Dispatchers.IO) { exportManager.saveToGallery(file, "image/png") }
+            if (saved) showToast("Frame saved to Gallery (Pictures/ClipPaint)")
             exportManager.shareFile(file, "image/png", "Save Frame ${idx + 1} PNG")
         }
     }
@@ -1710,7 +1713,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             exportProgress = null
             exportStatus = ""
-            showToast("Animated GIF exported!")
+            val saved = withContext(Dispatchers.IO) { exportManager.saveToGallery(file, "image/gif") }
+            showToast(if (saved) "GIF saved to Gallery (Pictures/ClipPaint)" else "Animated GIF exported!")
             exportManager.shareFile(file, "image/gif", "Share Animated GIF")
         }
     }
@@ -1734,7 +1738,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 exportProgress = null
                 exportStatus = ""
-                showToast("Video (.MP4) exported!")
+                val saved = withContext(Dispatchers.IO) { exportManager.saveToGallery(file, "video/mp4") }
+                showToast(if (saved) "Video saved to Gallery (Movies/ClipPaint)" else "Video (.MP4) exported!")
                 exportManager.shareFile(file, "video/mp4", "Share MP4 Video")
             } catch (e: Exception) {
                 exportProgress = null
@@ -1752,7 +1757,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val (pngFile, _) = withContext(Dispatchers.IO) {
                 exportManager.exportSpriteSheet(fList, w, h, currentFps, p, layout, transparentBg)
             }
-            showToast("Sprite sheet PNG + JSON exported!")
+            val saved = withContext(Dispatchers.IO) { exportManager.saveToGallery(pngFile, "image/png") }
+            showToast(if (saved) "Sprite sheet saved to Gallery (Pictures/ClipPaint)" else "Sprite sheet PNG + JSON exported!")
             exportManager.shareFile(pngFile, "image/png", "Share Sprite Sheet")
         }
     }

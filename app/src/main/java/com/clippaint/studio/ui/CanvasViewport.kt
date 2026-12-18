@@ -57,6 +57,7 @@ fun CanvasViewport(
 ) {
     val palette = LocalStudioPalette.current
     val tick = vm.canvasRenderTick
+    val wobbleTick = vm.wobbleTick
     val fitTick = vm.fitRequestTick
     val transformTick = vm.transformTick
     val sel = vm.selection
@@ -80,7 +81,13 @@ fun CanvasViewport(
                 if (view.lastCanvasTick != tick || view.lastTransformTick != transformTick) {
                     view.lastCanvasTick = tick
                     view.lastTransformTick = transformTick
+                    view.lastWobbleTick = wobbleTick
                     view.rebuildBakedLayer()
+                    view.invalidate()
+                } else if (view.lastWobbleTick != wobbleTick) {
+                    // Wobble tick only: re-warp the cached composite, no layer/onion recomposite
+                    view.lastWobbleTick = wobbleTick
+                    view.rebuildWobbleOnly()
                     view.invalidate()
                 }
             }
@@ -152,8 +159,12 @@ class ClipPaintCanvasView(
     var lastCanvasTick: Int = -1
     var lastFitTick: Int = -1
     var lastTransformTick: Int = -1
+    var lastWobbleTick: Int = -1
 
     private var bakedBitmap: Bitmap? = null
+    // Wobble caches: un-warped composite + (reference/onion) overlay, only kept while wobble is ON
+    private var cleanComp: Bitmap? = null
+    private var wobbleOverlay: Bitmap? = null
     private var activeOverlayBitmap: Bitmap? = null
     private var activeOverlayCanvas: Canvas? = null
 
@@ -255,6 +266,30 @@ class ClipPaintCanvasView(
         invalidate()
     }
 
+    /** Cheap path for wobble ticks: re-warp the cached composite instead of recompositing every layer. */
+    fun rebuildWobbleOnly() {
+        val baked = bakedBitmap
+        val clean = cleanComp
+        if (baked == null || clean == null || !vm.wobble.enabled ||
+            clean.width != baked.width || clean.height != baked.height
+        ) {
+            rebuildBakedLayer()
+            return
+        }
+        baked.eraseColor(Color.TRANSPARENT)
+        val c = Canvas(baked)
+        val bgPaint = Paint().apply { color = Color.rgb(212, 212, 216) }
+        c.drawRect(
+            STUDIO_PAD.toFloat(),
+            STUDIO_PAD.toFloat(),
+            (STUDIO_PAD + vm.canvasWidth).toFloat(),
+            (STUDIO_PAD + vm.canvasHeight).toFloat(),
+            bgPaint
+        )
+        vm.compositor.drawWithWobble(c, clean, vm.wobble, paint = bitmapPaint)
+        wobbleOverlay?.let { c.drawBitmap(it, 0f, 0f, null) }
+    }
+
     fun rebuildBakedLayer() {
         val fullW = vm.fullWidth
         val fullH = vm.fullHeight
@@ -287,9 +322,27 @@ class ClipPaintCanvasView(
             includeBg = true,
             includeScratchpad = true
         )
+        var oc: Canvas = c
         if (vm.wobble.enabled) {
-            vm.compositor.drawWithWobble(c, comp, vm.wobble, paint = bitmapPaint)
+            // keep our own copy of the clean composite (the compositor's buffer is shared and gets overwritten)
+            val clean = cleanComp?.takeIf { it.width == fullW && it.height == fullH }
+                ?: Bitmap.createBitmap(fullW, fullH, Bitmap.Config.ARGB_8888).also {
+                    cleanComp?.recycle()
+                    cleanComp = it
+                }
+            clean.eraseColor(Color.TRANSPARENT)
+            Canvas(clean).drawBitmap(comp, 0f, 0f, null)
+            val ov = wobbleOverlay?.takeIf { it.width == fullW && it.height == fullH }
+                ?: Bitmap.createBitmap(fullW, fullH, Bitmap.Config.ARGB_8888).also {
+                    wobbleOverlay?.recycle()
+                    wobbleOverlay = it
+                }
+            ov.eraseColor(Color.TRANSPARENT)
+            oc = Canvas(ov)
+            vm.compositor.drawWithWobble(c, clean, vm.wobble, paint = bitmapPaint)
         } else {
+            cleanComp?.recycle(); cleanComp = null
+            wobbleOverlay?.recycle(); wobbleOverlay = null
             c.drawBitmap(comp, 0f, 0f, bitmapPaint)
         }
 
@@ -304,7 +357,7 @@ class ClipPaintCanvasView(
                 paper = vm.paper
             )
             bitmapPaint.alpha = (vm.pinnedRef.opacity * 255f).roundToInt()
-            c.drawBitmap(ref, 0f, 0f, bitmapPaint)
+            oc.drawBitmap(ref, 0f, 0f, bitmapPaint)
             bitmapPaint.alpha = 255
         }
 
@@ -321,7 +374,7 @@ class ClipPaintCanvasView(
                         vm.canvasWidth, vm.canvasHeight, vm.paper
                     )
                     bitmapPaint.alpha = (baseOp * factor * 255f).roundToInt()
-                    c.drawBitmap(prevBmp, 0f, 0f, bitmapPaint)
+                    oc.drawBitmap(prevBmp, 0f, 0f, bitmapPaint)
                 }
                 val nextIdx = vm.activeFrameIndex + d
                 if (nextIdx < vm.frames.size) {
@@ -330,11 +383,12 @@ class ClipPaintCanvasView(
                         vm.canvasWidth, vm.canvasHeight, vm.paper
                     )
                     bitmapPaint.alpha = (baseOp * factor * 255f).roundToInt()
-                    c.drawBitmap(nextBmp, 0f, 0f, bitmapPaint)
+                    oc.drawBitmap(nextBmp, 0f, 0f, bitmapPaint)
                 }
             }
             bitmapPaint.alpha = 255
         }
+        if (oc !== c) wobbleOverlay?.let { c.drawBitmap(it, 0f, 0f, null) }
 
         // Ensure active stroke overlay bitmap matches canvas size
         if (activeOverlayBitmap?.width != fullW || activeOverlayBitmap?.height != fullH) {
