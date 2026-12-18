@@ -134,6 +134,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     // Viewport Camera
     var viewZoom by mutableFloatStateOf(0.55f)
+    var viewRotation by mutableFloatStateOf(0f) // canvas view rotation in degrees (clockwise)
     var viewPanX by mutableFloatStateOf(0f)
     var viewPanY by mutableFloatStateOf(0f)
     var fitRequestTick by mutableIntStateOf(0)
@@ -490,6 +491,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun rotateView(deltaDeg: Float) {
+        viewRotation = normalizeDeg(viewRotation + deltaDeg)
+    }
+
+    fun resetViewRotation() {
+        viewRotation = 0f
+    }
+
+    private fun normalizeDeg(d: Float): Float {
+        var v = d % 360f
+        if (v > 180f) v -= 360f
+        if (v <= -180f) v += 360f
+        return v
+    }
+
     fun returnHome() {
         stopPlayback()
         audioEngine.stopPlayback()
@@ -501,6 +517,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         layersDrawerOpen = false
         frameMenuOpen = false
         isHomeOpen = true
+        undoDeletedFrame = null
         rememberOpenProject(null)
     }
 
@@ -518,21 +535,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         updateHistoryFlags()
     }
 
+    // Debounced thumbnail refresh so undo/redo repaint the canvas immediately
+    private var thumbJob: Job? = null
+    private fun scheduleThumbnailUpdate(idx: Int) {
+        thumbJob?.cancel()
+        thumbJob = viewModelScope.launch {
+            delay(250)
+            updateFrameThumbnail(idx)
+        }
+    }
+
     fun undo() {
         val f = activeFrame() ?: return
         if (f.undoStack.isEmpty()) return
-        f.redoStack.addLast(
-            LayerSnapshot(
-                layers = f.layers.map { it.deepCopy(newId = false) },
-                activeLayerIndex = activeLayerIndex
-            )
-        )
+        // Reuse the current layer objects for redo: they are discarded by the swap anyway, so no bitmap copies
+        f.redoStack.addLast(LayerSnapshot(layers = f.layers.toList(), activeLayerIndex = activeLayerIndex))
         val prev = f.undoStack.removeLast()
         f.layers.clear()
         f.layers.addAll(prev.layers)
         activeLayerIndex = prev.activeLayerIndex.coerceIn(0, max(0, f.layers.size - 1))
         compositor.invalidateRefCache()
-        updateFrameThumbnail(activeFrameIndex)
+        updateHistoryFlags()
+        scheduleThumbnailUpdate(activeFrameIndex)
         bumpUi()
         bumpCanvas()
     }
@@ -540,18 +564,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun redo() {
         val f = activeFrame() ?: return
         if (f.redoStack.isEmpty()) return
-        f.undoStack.addLast(
-            LayerSnapshot(
-                layers = f.layers.map { it.deepCopy(newId = false) },
-                activeLayerIndex = activeLayerIndex
-            )
-        )
+        f.undoStack.addLast(LayerSnapshot(layers = f.layers.toList(), activeLayerIndex = activeLayerIndex))
         val next = f.redoStack.removeLast()
         f.layers.clear()
         f.layers.addAll(next.layers)
         activeLayerIndex = next.activeLayerIndex.coerceIn(0, max(0, f.layers.size - 1))
         compositor.invalidateRefCache()
-        updateFrameThumbnail(activeFrameIndex)
+        updateHistoryFlags()
+        scheduleThumbnailUpdate(activeFrameIndex)
         bumpUi()
         bumpCanvas()
     }
@@ -864,7 +884,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (openMenu) {
             frameMenuOpen = selection == null && transform == null
         }
-        autoKeyCheck(activeFrameIndex)
+        // NOTE: keyframes are only created when the user taps Keyframe (no auto-key on frame select)
         bumpUi()
         bumpCanvas()
     }

@@ -58,6 +58,7 @@ fun CanvasViewport(
     val palette = LocalStudioPalette.current
     val tick = vm.canvasRenderTick
     val wobbleTick = vm.wobbleTick
+    val viewRotation = vm.viewRotation
     val fitTick = vm.fitRequestTick
     val transformTick = vm.transformTick
     val sel = vm.selection
@@ -73,6 +74,10 @@ fun CanvasViewport(
                 }
             },
             update = { view ->
+                if (view.lastRotation != viewRotation) {
+                    view.lastRotation = viewRotation
+                    view.invalidate()
+                }
                 // Trigger baked cache recomposition ONLY when state ticks advance
                 if (view.lastFitTick != fitTick) {
                     view.lastFitTick = fitTick
@@ -92,6 +97,43 @@ fun CanvasViewport(
                 }
             }
         )
+
+        // Rotate-canvas controls (two-finger twist also rotates the view)
+        androidx.compose.foundation.layout.Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 8.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.hudBg)
+                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                "⟲",
+                color = palette.textMain,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable { vm.rotateView(-90f) }
+            )
+            Text(
+                "⟳",
+                color = palette.textMain,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable { vm.rotateView(90f) }
+            )
+            if (abs(viewRotation) > 0.5f) {
+                Text(
+                    "${viewRotation.roundToInt()}°",
+                    color = palette.accent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { vm.resetViewRotation() }
+                )
+            }
+        }
 
         // Subtle floating Flip/Own-layer pill when a selection bounding box is active
         if (sel != null && tf == null && !isPlaying) {
@@ -160,6 +202,12 @@ class ClipPaintCanvasView(
     var lastFitTick: Int = -1
     var lastTransformTick: Int = -1
     var lastWobbleTick: Int = -1
+    var lastRotation: Float = 0f
+    private var lastPinchAngle = 0f
+    private var twistAccum = 0f
+    private var twisting = false
+    private var undoPushedAtStart = false
+    private val overlayPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     private var bakedBitmap: Bitmap? = null
     // Wobble caches: un-warped composite + (reference/onion) overlay, only kept while wobble is ON
@@ -402,19 +450,36 @@ class ClipPaintCanvasView(
     private fun screenToCanvas(sx: Float, sy: Float): PointF {
         val cx = width / 2f + vm.viewPanX
         val cy = height / 2f + vm.viewPanY
+        val a = Math.toRadians(-vm.viewRotation.toDouble())
+        val ca = cos(a).toFloat()
+        val sa = sin(a).toFloat()
+        val dx = sx - cx
+        val dy = sy - cy
+        val rx = dx * ca - dy * sa
+        val ry = dx * sa + dy * ca
         return PointF(
-            (sx - cx) / vm.viewZoom + vm.canvasWidth / 2f + STUDIO_PAD,
-            (sy - cy) / vm.viewZoom + vm.canvasHeight / 2f + STUDIO_PAD
+            rx / vm.viewZoom + vm.canvasWidth / 2f + STUDIO_PAD,
+            ry / vm.viewZoom + vm.canvasHeight / 2f + STUDIO_PAD
         )
     }
 
     private fun canvasToScreen(px: Float, py: Float): PointF {
         val cx = width / 2f + vm.viewPanX
         val cy = height / 2f + vm.viewPanY
-        return PointF(
-            cx + (px - STUDIO_PAD - vm.canvasWidth / 2f) * vm.viewZoom,
-            cy + (py - STUDIO_PAD - vm.canvasHeight / 2f) * vm.viewZoom
-        )
+        val a = Math.toRadians(vm.viewRotation.toDouble())
+        val ca = cos(a).toFloat()
+        val sa = sin(a).toFloat()
+        val lx = (px - STUDIO_PAD - vm.canvasWidth / 2f) * vm.viewZoom
+        val ly = (py - STUDIO_PAD - vm.canvasHeight / 2f) * vm.viewZoom
+        return PointF(cx + lx * ca - ly * sa, cy + lx * sa + ly * ca)
+    }
+
+    /** Screen-space finger movement -> canvas-space movement (accounts for zoom and view rotation). */
+    private fun screenDeltaToCanvas(dx: Float, dy: Float): PointF {
+        val a = Math.toRadians(-vm.viewRotation.toDouble())
+        val ca = cos(a).toFloat()
+        val sa = sin(a).toFloat()
+        return PointF((dx * ca - dy * sa) / vm.viewZoom, (dx * sa + dy * ca) / vm.viewZoom)
     }
 
     private fun isInsideCanvas(pt: PointF): Boolean =
@@ -481,6 +546,7 @@ class ClipPaintCanvasView(
 
         canvas.save()
         canvas.translate(cx, cy)
+        canvas.rotate(vm.viewRotation)
         canvas.scale(z, z)
         canvas.translate(-cw / 2f - pad, -ch / 2f - pad)
 
@@ -489,7 +555,8 @@ class ClipPaintCanvasView(
 
         // 2) Active Stroke Overlay (ONLY during finger/stylus drag!)
         if (isDrawingStroke && vm.aids.snap == SnapMode.OFF) {
-            activeOverlayBitmap?.let { canvas.drawBitmap(it, 0f, 0f, bitmapPaint) }
+            overlayPaint.alpha = (vm.brushEngine.overlayAlphaFor(vm.brush) * 255f).roundToInt()
+            activeOverlayBitmap?.let { canvas.drawBitmap(it, 0f, 0f, overlayPaint) }
         }
 
         // Scratchpad dimming outside canvas boundaries
@@ -602,12 +669,12 @@ class ClipPaintCanvasView(
         canvas.save()
         when (g.type) {
             GuideType.LINE -> {
-                canvas.rotate(g.angle, sc.x, sc.y)
+                canvas.rotate(g.angle + vm.viewRotation, sc.x, sc.y)
                 canvas.drawRect(sc.x - 2500f, sc.y, sc.x + 2500f, sc.y + 32f, guideFillPaint)
                 canvas.drawLine(sc.x - 2500f, sc.y, sc.x + 2500f, sc.y, guidePaint)
             }
             GuideType.OVAL -> {
-                canvas.rotate(g.angle, sc.x, sc.y)
+                canvas.rotate(g.angle + vm.viewRotation, sc.x, sc.y)
                 val rx = g.width * vm.viewZoom / 2f
                 val ry = g.height * vm.viewZoom / 2f
                 canvas.drawOval(RectF(sc.x - rx, sc.y - ry, sc.x + rx, sc.y + ry), guidePaint)
@@ -661,7 +728,7 @@ class ClipPaintCanvasView(
         val sc = canvasToScreen(worldX, worldY)
         val sw = b.width() * kx * vm.viewZoom
         val sh = b.height() * ky * vm.viewZoom
-        return Triple(RectF(sc.x - sw / 2f, sc.y - sh / 2f, sc.x + sw / 2f, sc.y + sh / 2f), sc, rot)
+        return Triple(RectF(sc.x - sw / 2f, sc.y - sh / 2f, sc.x + sw / 2f, sc.y + sh / 2f), sc, rot + vm.viewRotation)
     }
 
     private fun drawTransformBox(canvas: Canvas) {
@@ -742,6 +809,11 @@ class ClipPaintCanvasView(
                 lastPinchDist = hypot(event.getX(1) - event.getX(0), event.getY(1) - event.getY(0))
                 lastPinchMidX = (event.getX(0) + event.getX(1)) / 2f
                 lastPinchMidY = (event.getY(0) + event.getY(1)) / 2f
+                lastPinchAngle = Math.toDegrees(
+                    atan2((event.getY(1) - event.getY(0)).toDouble(), (event.getX(1) - event.getX(0)).toDouble())
+                ).toFloat()
+                twistAccum = 0f
+                twisting = false
             }
             return true
         }
@@ -763,6 +835,22 @@ class ClipPaintCanvasView(
             if (lastPinchDist > 10f && dist > 10f) {
                 vm.viewZoom = (vm.viewZoom * (dist / lastPinchDist)).coerceIn(0.1f, 8f)
             }
+            // Two-finger twist rotates the canvas view (after a small dead-zone so pinch-zoom doesn't wobble it)
+            val ang = Math.toDegrees(atan2((p1y - p0y).toDouble(), (p1x - p0x).toDouble())).toFloat()
+            var dAng = ang - lastPinchAngle
+            if (dAng > 180f) dAng -= 360f
+            if (dAng < -180f) dAng += 360f
+            lastPinchAngle = ang
+            if (!twisting) {
+                twistAccum += dAng
+                if (abs(twistAccum) > 7f) {
+                    twisting = true
+                    multiMoved = true
+                    vm.rotateView(twistAccum)
+                }
+            } else {
+                vm.rotateView(dAng)
+            }
             vm.viewPanX += midX - lastPinchMidX
             vm.viewPanY += midY - lastPinchMidY
             lastPinchDist = dist
@@ -773,6 +861,13 @@ class ClipPaintCanvasView(
         }
 
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (twisting) {
+                val r = vm.viewRotation
+                val nearest = (Math.round(r / 90f) * 90f)
+                if (abs(r - nearest) <= 5f) vm.viewRotation = if (nearest >= 180f) nearest - 360f else nearest
+                twisting = false
+                invalidate()
+            }
             if (maxPointerCount >= 2 && !multiMoved && (event.eventTime - multiDownTime) < 280L) {
                 if (maxPointerCount == 2) {
                     vm.undo()
@@ -911,8 +1006,12 @@ class ClipPaintCanvasView(
                     return true
                 }
 
-                // Start fast dual-layer stroke
-                vm.pushUndo()
+                // Start fast dual-layer stroke.
+                // Eraser edits the layer live, so snapshot now; other strokes snapshot right before commit (no lag on touch-down).
+                val eraserStroke = vm.activeTool == ToolType.ERASER ||
+                    event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER
+                undoPushedAtStart = eraserStroke
+                if (eraserStroke) vm.pushUndo()
                 vm.brushEngine.resetStabilizer()
                 activeOverlayBitmap?.eraseColor(Color.TRANSPARENT)
                 val sPt = vm.brushEngine.applyStabilizer(pt, vm.brush.stabilizer)
@@ -941,7 +1040,8 @@ class ClipPaintCanvasView(
                             canvasHeight = vm.canvasHeight,
                             symmetry = vm.aids.symmetry,
                             alphaLock = false,
-                            selection = vm.selection
+                            selection = vm.selection,
+                            uniformAlpha = true
                         )
                     }
                     // For eraser, erase live on the layer bitmap so background reveals immediately
@@ -969,9 +1069,8 @@ class ClipPaintCanvasView(
 
             MotionEvent.ACTION_MOVE -> {
                 if (isDraggingGuide) {
-                    val dx = (event.x - lastTouchX) / vm.viewZoom
-                    val dy = (event.y - lastTouchY) / vm.viewZoom
-                    vm.guide = vm.guide.copy(x = vm.guide.x + dx, y = vm.guide.y + dy)
+                    val d = screenDeltaToCanvas(event.x - lastTouchX, event.y - lastTouchY)
+                    vm.guide = vm.guide.copy(x = vm.guide.x + d.x, y = vm.guide.y + d.y)
                     lastTouchX = event.x
                     lastTouchY = event.y
                     invalidate()
@@ -995,8 +1094,9 @@ class ClipPaintCanvasView(
                     val mx = event.x - resizeStartX
                     val my = event.y - resizeStartY
                     val a = Math.toRadians(tf.rotation.toDouble())
-                    val lx = (mx * cos(a) + my * sin(a)).toFloat()
-                    val ly = (-mx * sin(a) + my * cos(a)).toFloat()
+                    val aScreen = Math.toRadians((tf.rotation + vm.viewRotation).toDouble())
+                    val lx = (mx * cos(aScreen) + my * sin(aScreen)).toFloat()
+                    val ly = (-mx * sin(aScreen) + my * cos(aScreen)).toFloat()
                     val hx = if (rh.contains('e')) 1f else -1f
                     val hy = if (rh.contains('s')) 1f else -1f
                     tf.sx = (resizeOrigSx + hx * lx / max(1f, b.width() * z)).coerceAtLeast(0.05f)
@@ -1022,8 +1122,9 @@ class ClipPaintCanvasView(
 
                 val tf = vm.transform
                 if (tf != null) {
-                    tf.tx += (event.x - lastTouchX) / vm.viewZoom
-                    tf.ty += (event.y - lastTouchY) / vm.viewZoom
+                    val d = screenDeltaToCanvas(event.x - lastTouchX, event.y - lastTouchY)
+                    tf.tx += d.x
+                    tf.ty += d.y
                     lastTouchX = event.x
                     lastTouchY = event.y
                     vm.previewTransform()
@@ -1080,7 +1181,8 @@ class ClipPaintCanvasView(
                         canvasHeight = vm.canvasHeight,
                         symmetry = vm.aids.symmetry,
                         alphaLock = if (effectiveTool == ToolType.ERASER) layer.alphaLock else false,
-                        selection = vm.selection
+                        selection = vm.selection,
+                        uniformAlpha = effectiveTool != ToolType.ERASER
                     )
                     lastStrokePt = sPt
                     lastStrokeTimeMs = hTime
@@ -1104,7 +1206,8 @@ class ClipPaintCanvasView(
                     canvasHeight = vm.canvasHeight,
                     symmetry = vm.aids.symmetry,
                     alphaLock = if (effectiveTool == ToolType.ERASER) layer.alphaLock else false,
-                    selection = vm.selection
+                    selection = vm.selection,
+                    uniformAlpha = effectiveTool != ToolType.ERASER
                 )
                 lastStrokePt = sPt
                 lastStrokeTimeMs = event.eventTime
@@ -1133,6 +1236,8 @@ class ClipPaintCanvasView(
         val layer = vm.activeLayer()
         if (layer != null) {
             if (vm.aids.snap != SnapMode.OFF && strokeStartPt != null && strokeCurrPt != null) {
+                if (!undoPushedAtStart) vm.pushUndo()
+                undoPushedAtStart = true
                 val c = Canvas(layer.bitmap)
                 c.save()
                 vm.selection?.let { vm.brushEngine.clipToSelection(c, it) }
@@ -1158,15 +1263,20 @@ class ClipPaintCanvasView(
             } else if (vm.activeTool != ToolType.ERASER) {
                 // Commit active stroke overlay into the active layer ONCE
                 activeOverlayBitmap?.let { ov ->
+                    if (!undoPushedAtStart) vm.pushUndo()
+                    undoPushedAtStart = true
+                    val commitAlpha = (vm.brushEngine.overlayAlphaFor(vm.brush) * 255f).roundToInt()
                     val lc = Canvas(layer.bitmap)
                     lc.save()
                     if (layer.alphaLock) {
                         val p = Paint().apply {
                             xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP)
+                            alpha = commitAlpha
                         }
                         lc.drawBitmap(ov, 0f, 0f, p)
                     } else {
-                        lc.drawBitmap(ov, 0f, 0f, null)
+                        overlayPaint.alpha = commitAlpha
+                        lc.drawBitmap(ov, 0f, 0f, overlayPaint)
                     }
                     lc.restore()
                     ov.eraseColor(Color.TRANSPARENT)

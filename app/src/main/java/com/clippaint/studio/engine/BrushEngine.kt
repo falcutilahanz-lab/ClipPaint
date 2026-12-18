@@ -47,8 +47,19 @@ class BrushEngine {
     private val eraserXfer = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
     private val srcAtopXfer = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
 
+    // Low-pass filtered stroke width so speed jitter does not create a "beaded" / dotted line
+    private var smoothedSize = -1f
+
     fun resetStabilizer() {
         smoothQueue.clear()
+        smoothedSize = -1f
+    }
+
+    /** Opacity applied when the stroke overlay is shown/committed (BALLPEN/MARKER draw the overlay fully opaque). */
+    fun overlayAlphaFor(brush: BrushConfig): Float = when (brush.variant) {
+        BrushVariant.BALLPEN -> brush.opacity.coerceIn(0.01f, 1f)
+        BrushVariant.MARKER -> brush.opacity.coerceIn(0.01f, 1f) * 0.65f
+        else -> 1f
     }
 
     fun applyStabilizer(pt: PointF, stabilizer: Int): PointF {
@@ -104,7 +115,8 @@ class BrushEngine {
         canvasHeight: Int,
         symmetry: SymmetryMode,
         alphaLock: Boolean,
-        selection: SelectionState? = null
+        selection: SelectionState? = null,
+        uniformAlpha: Boolean = false
     ) {
         val baseSize = brush.size.toFloat().coerceAtLeast(1f)
         val dist = hypot(p2.x - p1.x, p2.y - p1.y)
@@ -114,8 +126,12 @@ class BrushEngine {
         } else {
             (1.15f - speed * 0.15f).coerceIn(0.55f, 1.15f)
         }
-        val size = max(1f, baseSize * pFactor)
+        val rawSize = max(1f, baseSize * pFactor)
+        val size = if (smoothedSize < 0f) rawSize else smoothedSize + (rawSize - smoothedSize) * 0.25f
+        smoothedSize = size
         val alphaInt = (brush.opacity.coerceIn(0.01f, 1f) * 255f).roundToInt()
+        // Ballpen/Marker overlay strokes are drawn fully opaque and faded as a whole, so overlapping round caps never stack into dots
+        val strokeAlpha = if (uniformAlpha && (brush.variant == BrushVariant.BALLPEN || brush.variant == BrushVariant.MARKER)) 255 else alphaInt
 
         canvas.save()
         if (selection != null) {
@@ -149,7 +165,7 @@ class BrushEngine {
             BrushVariant.BALLPEN -> {
                 strokePaint.xfermode = xfer
                 strokePaint.color = brush.color
-                strokePaint.alpha = alphaInt
+                strokePaint.alpha = strokeAlpha
                 strokePaint.strokeWidth = size
                 strokePaint.strokeCap = Paint.Cap.ROUND
                 strokePaint.strokeJoin = Paint.Join.ROUND
@@ -162,7 +178,7 @@ class BrushEngine {
             BrushVariant.MARKER -> {
                 strokePaint.xfermode = xfer
                 strokePaint.color = brush.color
-                strokePaint.alpha = (alphaInt * 0.65f).roundToInt()
+                strokePaint.alpha = if (uniformAlpha) 255 else (alphaInt * 0.65f).roundToInt()
                 strokePaint.strokeWidth = baseSize * 1.15f
                 strokePaint.strokeCap = Paint.Cap.SQUARE
                 strokePaint.strokeJoin = Paint.Join.ROUND
@@ -319,6 +335,7 @@ class BrushEngine {
             color = 0xFF1E1E2E.toInt(),
             variant = variant
         )
+        smoothedSize = -1f
         val steps = 28
         var prev = PointF(20f, height / 2f)
         for (i in 1..steps) {
@@ -342,6 +359,7 @@ class BrushEngine {
             )
             prev = curr
         }
+        smoothedSize = -1f
         return bmp
     }
 

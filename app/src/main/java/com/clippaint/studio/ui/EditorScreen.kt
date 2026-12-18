@@ -87,11 +87,13 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -312,7 +314,11 @@ fun EditorScreen(
                 }
 
                 // Undo Delete Frame Snackbar
-                vm.undoDeletedFrame?.let {
+                vm.undoDeletedFrame?.let { undo ->
+                    LaunchedEffect(undo) {
+                        delay(6000)
+                        if (vm.undoDeletedFrame === undo) vm.undoDeletedFrame = null
+                    }
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -332,6 +338,12 @@ fun EditorScreen(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.clickable { vm.restoreDeletedFrame() }
+                        )
+                        Text(
+                            "✕",
+                            color = palette.textMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.clickable { vm.undoDeletedFrame = null }
                         )
                     }
                 }
